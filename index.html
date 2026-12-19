@@ -611,7 +611,7 @@
             </div>
         </div>
 
-        <div><label for="model">Ollama model</label><input class="field" id="model" value="qwen3-vl:8b"></div>
+        <div><label for="model">Ollama model</label><select class="field" id="model"></select></div>
         <button class="ghost" id="reset" style="display:none">+ New paper</button>
 
         <div class="tips"><b>How it works</b><br>1. Upload a paper.<br>2. Tell the tutor what you know.<br>3. Learn in
@@ -649,7 +649,27 @@
         const setStatus = (t, on) => { $("status").textContent = t; $("dot").classList.toggle("on", !!on); };
         const nearBottom = () => { const l = $("log"); return l.scrollHeight - l.scrollTop - l.clientHeight < 140; };
         const toBottom = () => { $("log").scrollTop = 1e9; };
-        const render = t => DOMPurify.sanitize(marked.parse(t));
+        const render = t => (window.marked && window.DOMPurify) ? DOMPurify.sanitize(marked.parse(t)) : t;
+
+        async function loadModels() {
+            const sel = $("model");
+            try {
+                const r = await fetch("/api/models");
+                const j = await r.json();
+                if (!r.ok) throw new Error(j.detail || r.statusText);
+                sel.innerHTML = "";
+                for (const m of j.models) {
+                    const opt = document.createElement("option");
+                    opt.value = opt.textContent = m;
+                    if (m === j.default) opt.selected = true;
+                    sel.appendChild(opt);
+                }
+                if (!j.models.length) setStatus("No Ollama models installed", false);
+            } catch (e) {
+                setStatus("Ollama error: " + e.message, false);
+            }
+        }
+        loadModels();
 
         function setBusy(b) {
             busy = b;
@@ -708,13 +728,43 @@
                     if (stick) toBottom();
                 }
                 finish(box);
-            } catch (e) { box.innerHTML = `<span class="err">Error: ${e.message}</span>`; }
-            setBusy(false);
+            } catch (e) {
+                const err = document.createElement("span");
+                err.className = "err";
+                err.textContent = "Error: " + e.message;
+                box.replaceChildren(err);
+            }
+            async function restoreSession() {
+            const saved = localStorage.getItem("paper_tutor_sid");
+            if (!saved) return;
+            try {
+                const r = await fetch(`/api/sessions/${encodeURIComponent(saved)}`);
+                if (!r.ok) { localStorage.removeItem("paper_tutor_sid"); return; }
+                const j = await r.json();
+                sid = j.session_id;
+                $("nm").textContent = j.filename || "paper.pdf";
+                $("pg").textContent = j.pages || 0;
+                $("ch").textContent = (j.chars || 0).toLocaleString();
+                $("info").style.display = "block"; $("reset").style.display = "block"; $("drop").style.display = "none";
+                $("msgs").innerHTML = "";
+                for (const m of (j.history || [])) {
+                    const box = addRow(m.role === "user" ? "user" : "bot");
+                    if (m.role === "user") box.textContent = m.content;
+                    else { box.innerHTML = render(m.content); finish(box); }
+                }
+                $("msg").disabled = false; $("msg").placeholder = "Type your answer or question…";
+                setStatus(j.filename || "paper.pdf", true);
+                setBusy(false);
+            } catch { /* ignore */ }
+        }
+        restoreSession();
+        setBusy(false);
             $("msg").focus();
         }
 
         async function upload(f) {
             if (!f || f.type !== "application/pdf") return alert("Please choose a PDF file.");
+            if (f.size > 50 * 1024 * 1024) return alert("PDF exceeds 50 MB limit.");
             const drop = $("drop"), old = drop.innerHTML;
             drop.classList.add("busy"); drop.innerHTML = '<div class="spin"></div>Reading the paper…';
             setStatus("Converting PDF…", false);
@@ -724,6 +774,7 @@
                 const j = await r.json();
                 if (!r.ok) throw new Error(j.detail);
                 sid = j.session_id;
+                localStorage.setItem("paper_tutor_sid", sid);
                 $("nm").textContent = f.name; $("pg").textContent = j.pages; $("ch").textContent = j.chars.toLocaleString();
                 $("info").style.display = "block"; $("reset").style.display = "block"; drop.style.display = "none";
                 $("msgs").innerHTML = "";
@@ -742,6 +793,7 @@
 
         $("reset").onclick = () => {
             sid = null; $("file").value = "";
+            localStorage.removeItem("paper_tutor_sid");
             $("info").style.display = "none"; $("reset").style.display = "none"; $("drop").style.display = "";
             $("msgs").innerHTML = '<div class="empty" id="empty"><div class="big">🎓</div><h2>Read any paper like you have a tutor</h2><p>Upload a PDF on the left to start.</p></div>';
             $("msg").disabled = true; $("msg").placeholder = "Upload a paper to begin…";
@@ -758,6 +810,30 @@
         $("msg").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
         $("msg").addEventListener("input", e => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; });
         document.querySelectorAll("#quick button").forEach(b => b.onclick = () => !busy && sid && ask(b.textContent));
+        async function restoreSession() {
+            const saved = localStorage.getItem("paper_tutor_sid");
+            if (!saved) return;
+            try {
+                const r = await fetch(`/api/sessions/${encodeURIComponent(saved)}`);
+                if (!r.ok) { localStorage.removeItem("paper_tutor_sid"); return; }
+                const j = await r.json();
+                sid = j.session_id;
+                $("nm").textContent = j.filename || "paper.pdf";
+                $("pg").textContent = j.pages || 0;
+                $("ch").textContent = (j.chars || 0).toLocaleString();
+                $("info").style.display = "block"; $("reset").style.display = "block"; $("drop").style.display = "none";
+                $("msgs").innerHTML = "";
+                for (const m of (j.history || [])) {
+                    const box = addRow(m.role === "user" ? "user" : "bot");
+                    if (m.role === "user") box.textContent = m.content;
+                    else { box.innerHTML = render(m.content); finish(box); }
+                }
+                $("msg").disabled = false; $("msg").placeholder = "Type your answer or question…";
+                setStatus(j.filename || "paper.pdf", true);
+                setBusy(false);
+            } catch { /* ignore */ }
+        }
+        restoreSession();
         setBusy(false);
     </script>
 </body>

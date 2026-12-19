@@ -3,4 +3,3 @@ uvicorn
 httpx
 python-multipart
 pymupdf
-pymupdf4llm
